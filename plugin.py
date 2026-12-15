@@ -26,6 +26,7 @@ from maibot_sdk.types import ToolParameterInfo, ToolParamType
 from .jm_client import (
     JMComicService,
     JMError,
+    PdfArtifact,
     ensure_available,
     format_album_detail,
     parse_album_id,
@@ -59,7 +60,7 @@ class PluginMetaConfig(PluginConfigBase):
     __ui_order__ = 0
 
     enabled: bool = Field(default=True, description="是否启用插件")
-    config_version: str = Field(default="1.0.0", description="配置版本号（勿改）")
+    config_version: str = Field(default="1.1.0", description="配置版本号（勿改）")
 
 
 class DownloadConfig(PluginConfigBase):
@@ -84,6 +85,22 @@ class DownloadConfig(PluginConfigBase):
         ge=1,
         le=200,
         description="单个 PDF 的体积上限（MiB），超过的章节会跳过而不是把宿主撑爆",
+    )
+    encrypt_pdf: bool = Field(
+        default=True,
+        description="加密整批 PDF；共用一个随机字母数字密码，密码和全部 PDF 放进同一个合并转发消息",
+    )
+    jpeg_quality: int = Field(
+        default=85,
+        ge=50,
+        le=95,
+        description="WebP 等非 PDF 原生图片转换 JPEG 时的质量（50–95）；越低 PDF 越小",
+    )
+    pdf_password_length: int = Field(
+        default=12,
+        ge=8,
+        le=32,
+        description="每个下载任务共用随机密码的长度（仅字母和数字）",
     )
     image_threads: int = Field(default=8, ge=1, le=32, description="图片下载并发数")
     photo_threads: int = Field(default=4, ge=1, le=8, description="章节下载并发数")
@@ -111,11 +128,27 @@ class DownloadConfig(PluginConfigBase):
     )
 
 
+class LoginConfig(PluginConfigBase):
+    """JM 账号登录配置。"""
+
+    __ui_label__ = "登录设置"
+    __ui_icon__ = "user"
+    __ui_order__ = 20
+
+    username: str = Field(default="", description="JM 登录用户名；与密码同时填写才会启用登录")
+    password: str = Field(
+        default="",
+        description="JM 登录密码；只保存在本机插件配置里，用于获取登录后才能访问的本子",
+        json_schema_extra={"input_type": "password", "label": "JM 登录密码"},
+    )
+
+
 class JMConfig(PluginConfigBase):
     """JM 漫画下载插件配置。"""
 
     plugin: PluginMetaConfig = Field(default_factory=PluginMetaConfig)
     download: DownloadConfig = Field(default_factory=DownloadConfig)
+    login: LoginConfig = Field(default_factory=LoginConfig)
 
 
 # --------------------------------------------------------------------------
@@ -164,6 +197,8 @@ class JMComicPlugin(MaiBotPlugin):
             proxy=cfg.proxy,
             image_threads=cfg.image_threads,
             photo_threads=cfg.photo_threads,
+            username=self.config.login.username,
+            password=self.config.login.password,
         )
 
     @property
@@ -279,6 +314,7 @@ class JMComicPlugin(MaiBotPlugin):
         "jm_download",
         description=(
             "下载 JM 本子并按章节转成 PDF 发到当前聊天。"
+            "默认整批 PDF 共用一个随机密码，密码单独一个节点，和全部 PDF 放在同一个合并转发里。"
             "重要：只在用户明确要求下载/发来看时才调用，不要自作主张下载。"
             "会消耗较长时间和流量，下载期间请不要重复调用。"
             "chapters 留空表示整本（受插件配置的单次章节上限限制）；"
@@ -420,15 +456,25 @@ class JMComicPlugin(MaiBotPlugin):
 
             if notice:
                 await self._safe_send_text(stream_id, notice)
+            send_mode = (
+                "一个合并转发（独立密码节点 + 全部加密 PDF）"
+                if cfg.encrypt_pdf
+                else "一个合并转发（全部 PDF）"
+            )
             await self._safe_send_text(
-                stream_id, f"开始下载{label}（{len(photo_ids)} 话），完成后按话发送 PDF，请稍候……"
+                stream_id, f"开始下载{label}（{len(photo_ids)} 话），完成后按话发送{send_mode}，请稍候……"
             )
 
             workdir = self._create_workdir()
             timeout = int(cfg.download_timeout_s or 900)
+            download_options = {
+                "jpeg_quality": int(cfg.jpeg_quality or 85),
+                "encrypt_pdf": bool(cfg.encrypt_pdf),
+                "password_length": int(cfg.pdf_password_length or 12),
+            }
             try:
                 pdfs, warning = await asyncio.wait_for(
-                    asyncio.to_thread(self.service.download, photo_ids, workdir),
+                    asyncio.to_thread(self.service.download, photo_ids, workdir, **download_options),
                     timeout=timeout,
                 )
             except asyncio.TimeoutError:
@@ -441,9 +487,15 @@ class JMComicPlugin(MaiBotPlugin):
             if not kept:
                 return False, f"所有章节 PDF 都超过了 {cfg.max_file_mb} MiB 的上限，已全部跳过。"
 
-            sent, failed, send_error = await self._send_pdfs(stream_id, kept)
+            sent, failed, send_error, fallbacks = await self._send_pdfs(stream_id, kept)
 
             summary = f"下载完成：应发 {len(pdfs)} 话，成功发送 {sent} 个 PDF。"
+            if cfg.encrypt_pdf:
+                summary += " 所有 PDF 共用同一个随机密码，密码在合并转发里单独一条。"
+            else:
+                summary += " 全部 PDF 放在同一个合并转发里。"
+            if fallbacks:
+                summary += f" 合并转发失败，已改为分开发送 {len(fallbacks)} 个 PDF。"
             if skipped:
                 summary += f" {len(skipped)} 个因体积超过 {cfg.max_file_mb} MiB 被跳过。"
             if failed:
@@ -462,61 +514,133 @@ class JMComicPlugin(MaiBotPlugin):
             if workdir is not None:
                 self._schedule_cleanup(workdir)
 
-    def _filter_by_size(self, pdfs: list[tuple[str, Path]]) -> tuple[list[tuple[str, Path]], list[str]]:
+    def _filter_by_size(self, pdfs: list[PdfArtifact]) -> tuple[list[PdfArtifact], list[str]]:
         """按配置的体积上限过滤，返回 ``(保留, 被跳过的文件名)``。"""
         limit = int(self.config.download.max_file_mb or 45) * 1024 * 1024
-        kept: list[tuple[str, Path]] = []
+        kept: list[PdfArtifact] = []
         skipped: list[str] = []
-        for name, path in pdfs:
+        for artifact in pdfs:
             try:
-                size = path.stat().st_size
+                size = artifact.path.stat().st_size
             except OSError:
-                skipped.append(name)
+                skipped.append(artifact.name)
                 continue
             if size > limit:
-                skipped.append(name)
+                skipped.append(artifact.name)
                 continue
-            kept.append((name, path))
+            kept.append(artifact)
         return kept, skipped
 
     async def _send_pdfs(
-        self, stream_id: str, pdfs: list[tuple[str, Path]]
-    ) -> tuple[int, list[str], str]:
-        """逐个上传发送，返回 ``(成功数, 失败文件名, 最近一次错误)``。
+        self, stream_id: str, pdfs: list[PdfArtifact]
+    ) -> tuple[int, list[str], str, list[str]]:
+        """把整批 PDF 放进一个合并转发。
 
-        串行发送是为了不在宿主文件通道上打并发，也方便中途失败时定位。
+        同一任务的所有 PDF 共用随机密码：密码节点单独一条（方便复制），
+        每个 PDF 各占一个文件节点，全部位于同一条合并转发。合并转发失败时
+        退回分开发送。返回 ``(成功数, 失败文件名, 最近一次错误, 回退的文件名)``。
         """
+        if not pdfs:
+            return 0, [], "", []
+        password = next((artifact.password for artifact in pdfs if artifact.password), None)
+        ok, error = await self._send_forward_bundle(stream_id, pdfs, password)
+        if ok:
+            return len(pdfs), [], "", []
+
+        if password:
+            password_sent = await self._safe_send_text(
+                stream_id,
+                f"合并转发发送失败，改为分开发送。\nPDF 密码：{password}",
+            )
+            if not password_sent:
+                all_names = [artifact.name for artifact in pdfs]
+                await self._notify_all_failed(stream_id, pdfs, error or "发送 PDF 密码失败")
+                return 0, all_names, error or "发送 PDF 密码失败", []
+
         sent = 0
         failed: list[str] = []
-        last_error = ""
-        for name, path in pdfs:
-            ok, error = await self._send_file(path)
-            if ok:
+        fallbacks: list[str] = []
+        last_error = error
+        for artifact in pdfs:
+            file_ok, file_error = await self._send_file(artifact.path, artifact.name)
+            if file_ok:
                 sent += 1
+                fallbacks.append(artifact.name)
             else:
-                failed.append(name)
-                last_error = last_error or error
+                failed.append(artifact.name)
+                last_error = last_error or file_error or "发送失败"
         if failed and sent == 0:
-            # 全部失败时把文件挪到持久目录，至少让用户找得到
-            location = await asyncio.to_thread(self._preserve, pdfs)
-            reason = _explain_send_error(last_error)
-            if location:
-                await self._safe_send_text(
-                    stream_id,
-                    f"PDF 没能发出去：{reason}\n已保存到本地：{location}",
-                )
-            else:
-                await self._safe_send_text(stream_id, f"PDF 没能发出去：{reason}")
-        return sent, failed, last_error
+            await self._notify_all_failed(stream_id, pdfs, last_error)
+        return sent, failed, last_error, fallbacks
 
-    async def _send_file(self, path: Path) -> tuple[bool, str]:
+    async def _notify_all_failed(
+        self, stream_id: str, pdfs: list[PdfArtifact], error: str
+    ) -> None:
+        """全部发送失败时保留 PDF，并把本地落点告诉用户。"""
+        location = await asyncio.to_thread(self._preserve, pdfs)
+        reason = _explain_send_error(error)
+        if location:
+            await self._safe_send_text(
+                stream_id,
+                f"PDF 没能发出去：{reason}\n已保存到本地：{location}",
+            )
+        else:
+            await self._safe_send_text(stream_id, f"PDF 没能发出去：{reason}")
+
+    async def _send_forward_bundle(
+        self, stream_id: str, pdfs: list[PdfArtifact], password: Optional[str]
+    ) -> tuple[bool, str]:
+        """一个合并转发里放密码节点（如有）和所有 PDF 文件节点。"""
+        messages: list[dict[str, Any]] = []
+        if password:
+            messages.append(
+                {
+                    "user_id": "0",
+                    "nickname": "密码",
+                    "segments": [{"type": "text", "content": password}],
+                }
+            )
+        for artifact in pdfs:
+            try:
+                pdf_path = artifact.path.resolve(strict=True)
+            except OSError as exc:
+                return False, f"PDF 文件不存在：{exc}"
+            messages.append(
+                {
+                    "user_id": "0",
+                    "nickname": "PDF",
+                    "segments": [
+                        {
+                            "type": "file",
+                            "data": {
+                                "url": str(pdf_path),
+                                "name": artifact.name,
+                            },
+                        }
+                    ],
+                }
+            )
+        try:
+            result = await self.ctx.send.forward(messages, stream_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("合并转发发送失败（%s 个 PDF）：%s", len(pdfs), exc)
+            return False, str(exc)
+        if isinstance(result, dict):
+            ok = bool(result.get("success") or result.get("sent"))
+        else:
+            ok = bool(result)
+        return (True, "") if ok else (False, "send.forward 返回失败")
+
+    async def _send_file(self, path: Path, display_name: str = "") -> tuple[bool, str]:
         """通过宿主文件能力把单个 PDF 发到当前聊天。
 
         返回 ``(是否成功, 错误说明)``；错误说明用于把宿主的能力开关问题
         原样反馈给用户，而不是含糊地说「发送失败」。
         """
         try:
-            uploaded = await self.ctx.files.upload(path, name=path.name, mime_type="application/pdf")
+            uploaded = await self.ctx.files.upload(
+                path, name=display_name or path.name, mime_type="application/pdf"
+            )
             if not isinstance(uploaded, dict):
                 return False, f"文件上传返回异常：{uploaded!r}"
             file_ref = (
@@ -538,13 +662,17 @@ class JMComicPlugin(MaiBotPlugin):
             logger.warning("发送 PDF 失败（%s）：%s", path.name, exc)
             return False, str(exc)
 
-    async def _safe_send_text(self, stream_id: str, text: str) -> None:
+    async def _safe_send_text(self, stream_id: str, text: str) -> bool:
         if not stream_id or not text:
-            return
+            return False
         try:
-            await self.ctx.send.text(text, stream_id)
+            result = await self.ctx.send.text(text, stream_id)
         except Exception as exc:  # noqa: BLE001
             logger.warning("发送提示文本失败：%s", exc)
+            return False
+        if isinstance(result, dict):
+            return bool(result.get("success") or result.get("sent"))
+        return bool(result)
 
     # ------------------------------------------------------------------ 临时文件
 
@@ -592,14 +720,14 @@ class JMComicPlugin(MaiBotPlugin):
             return
         remove_tree(workdir)
 
-    def _preserve(self, pdfs: list[tuple[str, Path]]) -> str:
+    def _preserve(self, pdfs: list[PdfArtifact]) -> str:
         """把 PDF 移到插件数据目录，返回落点路径（失败返回空串）。"""
         try:
             out = Path(self.ctx.paths.data_dir) / "exports" / time.strftime("%Y%m%d_%H%M%S")
             out.mkdir(parents=True, exist_ok=True)
-            for _name, path in pdfs:
-                target = out / path.name
-                path.replace(target)
+            for artifact in pdfs:
+                target = out / artifact.name
+                artifact.path.replace(target)
             return str(out)
         except OSError as exc:
             logger.warning("保存 PDF 到数据目录失败：%s", exc)

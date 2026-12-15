@@ -8,7 +8,7 @@
 
 模块划分：
     plugin.py     入口、配置模型、生命周期、Tool/Command 组件、文件发送
-    jm_client.py  jmcomic 同步内核：搜索、详情、章节选择、下载转 PDF、重命名
+    jm_client.py  jmcomic 同步内核：搜索、详情、章节选择、登录、下载、WebP 转 JPEG 合成 PDF、加密
 """
 
 from .plugin import JMComicPlugin, create_plugin

@@ -8,10 +8,18 @@
 
 from __future__ import annotations
 
+import logging
 import re
+import secrets
 import shutil
+import string
+import tempfile
+import threading
+import time
+import uuid
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Optional, Sequence
 
 try:  # 延迟到运行时再报错，避免 import 失败拖垮整个插件加载
     import jmcomic
@@ -31,6 +39,20 @@ _ALBUM_ALIASES = {"album", "本子", "整本", "全部"}
 
 _PDF_MIME = "application/pdf"
 
+logger = logging.getLogger("plugin.jmcomic")
+
+_AUTH_TTL_SECONDS = 6 * 60 * 60
+_PASSWORD_ALPHABET = string.ascii_letters + string.digits
+
+
+@dataclass(frozen=True)
+class PdfArtifact:
+    """一个待发送的 PDF 产物。``password`` 为 None 表示未加密。"""
+
+    name: str
+    path: Path
+    password: Optional[str] = None
+
 
 class JMError(Exception):
     """可直接回给用户的可读错误。"""
@@ -46,9 +68,114 @@ def ensure_available() -> None:
     if jmcomic is None:
         raise JMError(
             "缺少依赖 jmcomic，请在 MaiBot 的 Python 环境执行："
-            "pip install jmcomic img2pdf Pillow"
+            "pip install jmcomic img2pdf Pillow pikepdf"
             f"（原始错误：{_IMPORT_ERROR}）"
         )
+
+
+def ensure_pdf_dependencies(encrypt: bool) -> None:
+    """确认转 PDF 与（可选）加密所需的依赖。"""
+    missing: list[str] = []
+    try:
+        import img2pdf  # noqa: F401
+    except ImportError:
+        missing.append("img2pdf")
+    try:
+        from PIL import Image  # noqa: F401
+    except ImportError:
+        missing.append("Pillow")
+    if encrypt:
+        try:
+            import pikepdf  # noqa: F401
+        except ImportError:
+            missing.append("pikepdf")
+    if missing:
+        packages = " ".join(missing)
+        raise JMError(
+            f"缺少 PDF 依赖：{', '.join(missing)}。请在 MaiBot 的 Python 环境执行：pip install {packages}"
+        )
+
+
+def generate_pdf_password(length: int = 12) -> str:
+    """生成只含字母和数字的随机密码，至少包含一个字母和一个数字。"""
+    try:
+        size = int(length)
+    except (TypeError, ValueError):
+        size = 12
+    size = max(8, min(size, 64))
+    chars = [secrets.choice(string.ascii_letters), secrets.choice(string.digits)]
+    chars.extend(secrets.choice(_PASSWORD_ALPHABET) for _ in range(size - 2))
+    secrets.SystemRandom().shuffle(chars)
+    return "".join(chars)
+
+
+def encrypt_pdf_file(pdf_path: Path, password: str) -> None:
+    """用 pikepdf 对 PDF 做 AES 加密（用户密码与 owner 密码相同）。"""
+    import pikepdf
+
+    with pikepdf.open(pdf_path, allow_overwriting_input=True) as pdf:
+        pdf.save(pdf_path, encryption=pikepdf.Encryption(user=password, owner=password))
+
+
+def _write_jpeg_for_pdf(image: Any, destination: Path, quality: int) -> Path:
+    """把 WebP 等非 PDF 原生图片转成适合嵌入 PDF 的 JPEG。"""
+    from PIL import Image
+
+    image.seek(0)
+    if image.mode in {"RGBA", "LA"} or "transparency" in image.info:
+        rgba = image.convert("RGBA")
+        background = Image.new("RGB", rgba.size, (255, 255, 255))
+        background.paste(rgba, mask=rgba.getchannel("A"))
+        converted = background
+    else:
+        converted = image.convert("RGB")
+    converted.save(destination, format="JPEG", quality=quality, optimize=True, progressive=False)
+    return destination
+
+
+def build_pdf_from_images(image_paths: Sequence[Path], output_path: Path, jpeg_quality: int = 85) -> None:
+    """把图片按顺序合成 PDF。
+
+    JPEG/PNG 原样交给 img2pdf；WebP 等不支持的格式先转成 JPEG，
+    避免 img2pdf 把 WebP 无损转成 PNG 导致 PDF 体积暴涨。
+    """
+    import img2pdf
+    from PIL import Image
+
+    if not image_paths:
+        raise JMError("没有可用于生成 PDF 的图片。")
+    quality = max(50, min(int(jpeg_quality), 95))
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".jm-pdf-", dir=str(output_path.parent)) as temp_dir:
+        temp_root = Path(temp_dir)
+        prepared: list[str] = []
+        for index, source_path in enumerate(image_paths):
+            try:
+                with Image.open(source_path) as image:
+                    image_format = (image.format or "").upper()
+                    if image_format in {"JPEG", "JPG", "PNG"}:
+                        prepared.append(str(source_path))
+                    else:
+                        jpeg_path = _write_jpeg_for_pdf(image, temp_root / f"{index:04d}.jpg", quality)
+                        prepared.append(str(jpeg_path))
+            except Exception as exc:  # noqa: BLE001
+                raise JMError(f"无法读取图片 {Path(source_path).name}：{exc}") from exc
+
+        try:
+            pdf_bytes = img2pdf.convert(prepared)
+        except Exception:
+            # 与 jmcomic 自带 img2pdf 插件一致：个别坏图跳过，其余仍尽量生成
+            valid: list[str] = []
+            for path in prepared:
+                try:
+                    img2pdf.convert([path])
+                    valid.append(path)
+                except Exception:  # noqa: BLE001
+                    continue
+            if not valid:
+                raise JMError("图片全部无法转换为 PDF。")
+            pdf_bytes = img2pdf.convert(valid)
+        output_path.write_bytes(pdf_bytes)
 
 
 # --------------------------------------------------------------------------
@@ -137,18 +264,82 @@ class JMComicService:
         proxy: str = "",
         image_threads: int = 8,
         photo_threads: int = 4,
+        username: str = "",
+        password: str = "",
     ) -> None:
         self.proxy = (proxy or "").strip()
         self.image_threads = max(1, min(int(image_threads or 8), 32))
         self.photo_threads = max(1, min(int(photo_threads or 4), 8))
+        self.username = (username or "").strip()
+        self.password = (password or "").strip()
+        self._auth_state: Optional[dict[str, Any]] = None
+        self._auth_checked_at = 0.0
+        self._auth_lock = threading.Lock()
 
     # ------------------------------------------------------------------ 基础
 
-    def _client_option(self) -> Any:
-        ensure_available()
+    def _base_option_dict(self) -> dict[str, Any]:
         option_dict: dict[str, Any] = {}
         if self.proxy:
             option_dict["client"] = {"postman": {"meta_data": {"proxies": self.proxy}}}
+        return option_dict
+
+    def _credentials(self) -> Optional[dict[str, str]]:
+        if not self.username and not self.password:
+            return None
+        if not self.username or not self.password:
+            raise JMError("JM 登录配置不完整：用户名和密码需要同时填写。")
+        return {"username": self.username, "password": self.password}
+
+    def _ensure_auth(self, *, force: bool = False) -> dict[str, Any]:
+        """首次使用时登录并把 cookies 缓存进 option。失败会抛出可读的 JMError。"""
+        credentials = self._credentials()
+        if credentials is None:
+            return {}
+        with self._auth_lock:
+            now = time.monotonic()
+            if (
+                not force
+                and self._auth_state is not None
+                and now - self._auth_checked_at < _AUTH_TTL_SECONDS
+            ):
+                return dict(self._auth_state)
+            option_dict = self._base_option_dict()
+            option_dict["auth"] = dict(credentials)
+            try:
+                option = jmcomic.JmOption.construct(option_dict)
+                option.login_with_option_auth(force=True)
+            except Exception as exc:  # noqa: BLE001
+                message = str(exc)
+                for secret_value in (self.username, self.password):
+                    if secret_value:
+                        message = message.replace(secret_value, "***")
+                raise JMError(f"JM 登录失败，请检查登录配置或网络代理：{message}") from exc
+            state: dict[str, Any] = dict(credentials)
+            auth = getattr(option, "auth", None)
+            if auth is not None:
+                cookies = auth.get("cookies")
+                if cookies:
+                    state["cookies"] = dict(cookies)
+                user_id = auth.get("user_id")
+                if user_id not in (None, ""):
+                    state["user_id"] = str(user_id)
+            self._auth_state = state
+            self._auth_checked_at = now
+            logger.info("JM 登录成功")
+            return dict(state)
+
+    def login(self) -> bool:
+        """主动验证登录配置（可供命令/测试使用）。"""
+        state = self._ensure_auth(force=True)
+        return bool(state)
+
+    def _client_option(self) -> Any:
+        ensure_available()
+        option_dict = self._base_option_dict()
+        auth = self._ensure_auth()
+        if auth:
+            option_dict["auth"] = auth
         return jmcomic.JmOption.construct(option_dict)
 
     def _download_option(self, workdir: Path) -> Any:
@@ -165,19 +356,10 @@ class JMComicService:
                     "photo": self.photo_threads,
                 },
             },
-            "plugins": {
-                "after_photo": [
-                    {
-                        "plugin": "img2pdf",
-                        "kwargs": {
-                            "pdf_dir": str(workdir / "pdf"),
-                            "filename_rule": "Pid",
-                            "delete_original_file": True,
-                        },
-                    }
-                ]
-            },
         }
+        auth = self._ensure_auth()
+        if auth:
+            option_dict["auth"] = auth
         if self.proxy:
             option_dict["client"] = {"postman": {"meta_data": {"proxies": self.proxy}}}
         return jmcomic.JmOption.construct(option_dict)
@@ -292,11 +474,16 @@ class JMComicService:
         self,
         photo_ids: Sequence[str],
         workdir: Path,
-    ) -> tuple[list[tuple[str, Path]], str]:
-        """批量下载章节并按章节转 PDF，返回 ``([(文件名, 路径)], 警告)``。"""
+        *,
+        jpeg_quality: int = 85,
+        encrypt_pdf: bool = True,
+        password_length: int = 12,
+    ) -> tuple[list[PdfArtifact], str]:
+        """批量下载章节并自行合成 PDF（可加密），返回 ``(产物列表, 警告)``。"""
         ensure_available()
         if not photo_ids:
             return [], ""
+        ensure_pdf_dependencies(encrypt_pdf)
 
         option = self._download_option(workdir)
         try:
@@ -304,21 +491,34 @@ class JMComicService:
         except Exception as exc:  # noqa: BLE001
             raise JMError(f"下载失败：{exc}") from exc
 
-        pdfs: list[tuple[str, Path]] = []
         notes: list[str] = []
+        entries: list[tuple[int, str, list[Path]]] = []
+        seen_downloaders: set[int] = set()
         for item in batch:
             try:
-                raw_paths = [
+                image_paths = [
                     Path(p)
-                    for p in item.manifest.get_export_filepath_list("pdf")
+                    for p in item.manifest.image_filepath_list
                     if p and Path(p).is_file()
                 ]
             except Exception:  # noqa: BLE001 - 单个章节失败不影响其它章节
-                raw_paths = []
-            pdfs.extend(rename_pdfs(item, raw_paths))
+                image_paths = []
+            if not image_paths:
+                notes.append("有一话没有可用图片")
+            else:
+                photo = getattr(item, "photo", None)
+                album = getattr(item, "album", None)
+                order = int(getattr(photo, "album_index", 0) or 0)
+                title = _photo_display_name(photo, album) if photo is not None else "JM 漫画"
+                entries.append((order, title, image_paths))
 
             downloader = getattr(item, "downloader", None)
-            if downloader is not None and getattr(downloader, "has_download_failures", False):
+            if (
+                downloader is not None
+                and id(downloader) not in seen_downloaders
+                and getattr(downloader, "has_download_failures", False)
+            ):
+                seen_downloaders.add(id(downloader))
                 failed_photos = len(getattr(downloader, "download_failed_photo", []) or [])
                 failed_images = len(getattr(downloader, "download_failed_image", []) or [])
                 notes.append(f"{failed_photos} 个章节、{failed_images} 张图片下载失败")
@@ -327,8 +527,46 @@ class JMComicService:
         if failed_batch:
             notes.append(f"{len(failed_batch)} 个章节请求失败")
 
+        entries.sort(key=lambda entry: entry[0])
+        pdf_dir = workdir / "pdf"
+        pdf_dir.mkdir(parents=True, exist_ok=True)
+        artifacts: list[PdfArtifact] = []
+        used_names: set[str] = set()
+        # 一次下载任务的所有 PDF 共用同一个随机密码，插件会把它们装进同一个合并转发。
+        shared_password = generate_pdf_password(password_length) if encrypt_pdf else None
+        for index, (_order, title, image_paths) in enumerate(entries, start=1):
+            base_name = sanitize_filename(title)
+            display_name = f"{base_name}.pdf"
+            suffix = 2
+            while display_name in used_names:
+                display_name = f"{base_name} ({suffix}).pdf"
+                suffix += 1
+            used_names.add(display_name)
+            # 磁盘文件名保持纯 ASCII，展示名仍用章节标题；SnowLuma 转发文件节点时使用的是名称字段。
+            pdf_path = pdf_dir / f"pdf-{index:02d}-{uuid.uuid4().hex[:8]}.pdf"
+            password = shared_password
+            try:
+                build_pdf_from_images(image_paths, pdf_path, jpeg_quality=jpeg_quality)
+                if password:
+                    encrypt_pdf_file(pdf_path, password)
+            except Exception as exc:  # noqa: BLE001 - 单话失败继续其它话
+                logger.warning("生成 PDF 失败（%s）：%s", display_name, exc)
+                notes.append(f"{display_name} 生成失败")
+                try:
+                    pdf_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                continue
+            artifacts.append(PdfArtifact(name=display_name, path=pdf_path, password=password))
+            # 成功生成并加密后再清理源图片，失败时保留现场便于排查。
+            for image_path in image_paths:
+                try:
+                    image_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
         warning = "；".join(notes)
-        return pdfs, warning
+        return artifacts, warning
 
 
 # --------------------------------------------------------------------------
