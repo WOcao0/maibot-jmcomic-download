@@ -75,7 +75,7 @@ proxy = ""                 # http://127.0.0.1:7890，留空直连
 max_album_chapters = 5     # 单次最多下载几话
 max_file_mb = 45           # 单个 PDF 体积上限（宿主默认单文件 50 MiB）
 encrypt_pdf = true         # 整批 PDF 共用随机密码；密码和 PDF 放同一个合并转发
-jpeg_quality = 85          # WebP 转 JPEG 质量，越低 PDF 越小
+jpeg_quality = 70          # WebP 转 JPEG 质量，越低 PDF 越小；主人实测 70 已看不出差别
 pdf_password_length = 12   # 随机密码长度（仅字母和数字）
 image_threads = 8          # 图片并发
 photo_threads = 4          # 章节并发
@@ -99,8 +99,9 @@ password = ""
 - 后面每个节点各放一个 PDF 文件；
 - 如果整个合并转发发送失败，会退回分开发送：密码单独发一条，PDF 逐个上传。
 
-`jpeg_quality` 控制 WebP 等图片转 JPEG 的质量。此前 img2pdf 会把 WebP
-无损转成 PNG，导致 PDF 异常巨大；现在会先转成 JPEG 再嵌入 PDF。
+`jpeg_quality` 是可调项（范围 50–95，默认 70；在 WebUI 的下载设置里可改），
+控制 WebP 等图片转 JPEG 的质量。此前 img2pdf 会把 WebP 无损转成 PNG，
+导致 PDF 异常巨大；现在会先转成 JPEG 再嵌入 PDF。
 
 登录是可选的。在 WebUI 插件配置的“登录设置”里填好 JM 用户名和密码即可；
 只填一个会被判为配置不完整。凭据只保存在本机插件的 `config.toml` 中，

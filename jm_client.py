@@ -133,7 +133,7 @@ def _write_jpeg_for_pdf(image: Any, destination: Path, quality: int) -> Path:
     return destination
 
 
-def build_pdf_from_images(image_paths: Sequence[Path], output_path: Path, jpeg_quality: int = 85) -> None:
+def build_pdf_from_images(image_paths: Sequence[Path], output_path: Path, jpeg_quality: int = 70) -> None:
     """把图片按顺序合成 PDF。
 
     JPEG/PNG 原样交给 img2pdf；WebP 等不支持的格式先转成 JPEG，
@@ -475,7 +475,7 @@ class JMComicService:
         photo_ids: Sequence[str],
         workdir: Path,
         *,
-        jpeg_quality: int = 85,
+        jpeg_quality: int = 70,
         encrypt_pdf: bool = True,
         password_length: int = 12,
     ) -> tuple[list[PdfArtifact], str]:

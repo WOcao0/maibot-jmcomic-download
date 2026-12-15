@@ -62,6 +62,7 @@ check(
     (5, 45),
 )
 check("PDF 默认加密", plugin.config_model().download.encrypt_pdf, True)
+check("JPEG 质量默认 70", plugin.config_model().download.jpeg_quality, 70)
 check("登录用户名为空", plugin.config_model().login.username, "")
 manifest = json.loads((PKG_DIR / "_manifest.json").read_text(encoding="utf-8"))
 check("manifest 声明 send.forward", "send.forward" in manifest.get("capabilities", []), True)
@@ -144,7 +145,7 @@ try:
         direct = temp / "direct.pdf"
         direct.write_bytes(img2pdf.convert([str(webp_path)]))
         output = temp / "test.pdf"
-        build_pdf_from_images([webp_path, jpg_path], output, jpeg_quality=85)
+        build_pdf_from_images([webp_path, jpg_path], output)
         check("PDF 生成成功", output.is_file() and output.stat().st_size > 0, True)
         print(
             f"  info WebP 直接转 PDF {direct.stat().st_size} 字节；"

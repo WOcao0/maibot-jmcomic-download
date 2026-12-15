@@ -89,18 +89,21 @@ class DownloadConfig(PluginConfigBase):
     encrypt_pdf: bool = Field(
         default=True,
         description="加密整批 PDF；共用一个随机字母数字密码，密码和全部 PDF 放进同一个合并转发消息",
+        json_schema_extra={"label": "加密 PDF"},
     )
     jpeg_quality: int = Field(
-        default=85,
+        default=70,
         ge=50,
         le=95,
-        description="WebP 等非 PDF 原生图片转换 JPEG 时的质量（50–95）；越低 PDF 越小",
+        description="WebP 等非 PDF 原生图片转换 JPEG 时的质量（50–95，默认 70）；越低 PDF 越小",
+        json_schema_extra={"label": "JPEG 质量", "hint": "范围 50–95，默认 70；实测 70 已看不出画质差异，越低 PDF 越小"},
     )
     pdf_password_length: int = Field(
         default=12,
         ge=8,
         le=32,
         description="每个下载任务共用随机密码的长度（仅字母和数字）",
+        json_schema_extra={"label": "PDF 密码长度"},
     )
     image_threads: int = Field(default=8, ge=1, le=32, description="图片下载并发数")
     photo_threads: int = Field(default=4, ge=1, le=8, description="章节下载并发数")
@@ -135,11 +138,15 @@ class LoginConfig(PluginConfigBase):
     __ui_icon__ = "user"
     __ui_order__ = 20
 
-    username: str = Field(default="", description="JM 登录用户名；与密码同时填写才会启用登录")
+    username: str = Field(
+        default="",
+        description="JM 登录用户名；与密码同时填写才会启用登录",
+        json_schema_extra={"label": "JM 用户名"},
+    )
     password: str = Field(
         default="",
         description="JM 登录密码；只保存在本机插件配置里，用于获取登录后才能访问的本子",
-        json_schema_extra={"input_type": "password", "label": "JM 登录密码"},
+        json_schema_extra={"input_type": "password", "label": "JM 登录密码", "hint": "与用户名同时填写才启用登录"},
     )
 
 
@@ -468,7 +475,7 @@ class JMComicPlugin(MaiBotPlugin):
             workdir = self._create_workdir()
             timeout = int(cfg.download_timeout_s or 900)
             download_options = {
-                "jpeg_quality": int(cfg.jpeg_quality or 85),
+                "jpeg_quality": int(cfg.jpeg_quality or 70),
                 "encrypt_pdf": bool(cfg.encrypt_pdf),
                 "password_length": int(cfg.pdf_password_length or 12),
             }
