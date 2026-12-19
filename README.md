@@ -25,7 +25,7 @@ LLM 可调用的工具，麦麦能自己判断该搜什么、该下哪一话。
 
 **方式一：WebUI 导入 ZIP（推荐）**
 
-插件页 → 从 ZIP 安装 → 选 `maibot_jmcomic_download.zip` → 重启麦麦。
+插件页 → 从 ZIP 安装 → 选 `maibot-jmcomic-download.zip` → 重启麦麦。
 ZIP 里是唯一一层插件目录，符合宿主 `zip_install` 的要求，可直接导入。
 
 > 注意：如果同一个 `plugin id` 已经装过，导入会被 409 拒绝（提示「已安装，请先卸载」），
@@ -33,11 +33,11 @@ ZIP 里是唯一一层插件目录，符合宿主 `zip_install` 的要求，可�
 
 **方式二：手动放目录**
 
-把 `maibot_jmcomic_download` 目录整体放进 MaiBot 的 `plugins/`：
+把 `maibot-jmcomic-download` 目录整体放进 MaiBot 的 `plugins/`：
 
 ```
 plugins/
-└── maibot_jmcomic_download/
+└── maibot-jmcomic-download/
     ├── _manifest.json
     ├── __init__.py
     ├── plugin.py
@@ -171,9 +171,11 @@ ID 支持纯数字、`a123`、`p123`、`/album/123`、`?id=123`，也容忍
 ## 致谢与许可
 
 - 原始 AstrBot 插件：[Aurora-xaa/astrbot_plugin_comic_download](https://github.com/Aurora-xaa/astrbot_plugin_comic_download)
+- 本移植版源码与发布：[WOcao0/maibot-jmcomic-download](https://github.com/WOcao0/maibot-jmcomic-download)
 - 下载内核：[hect0x7/JMComic-Crawler-Python](https://github.com/hect0x7/JMComic-Crawler-Python)（MIT）
 - 图片转 PDF：[josch/img2pdf](https://github.com/josch/img2pdf)（LGPL）
 
 **许可证：AGPL-3.0**。上游 `astrbot_plugin_comic_download` 采用 AGPL-3.0，
-本移植版是其衍生作品，沿用同一许可证（见 `LICENSE`）。分发或部署为网络服务时，
-请同样遵守 AGPL-3.0 的源码开放要求。
+本移植版是其衍生作品，沿用同一许可证（见 `LICENSE`）。本仓库即本移植版的对应源码，
+Release 包内也包含完整源码与 LICENSE；分发或部署为网络服务时，请同样遵守
+AGPL-3.0 的源码开放要求。
