@@ -220,16 +220,13 @@ class JMComicPlugin(MaiBotPlugin):
     @Tool(
         "jm_search",
         description=(
-            "按关键词搜索 JM 漫画（本子）并返回带 id 的结果列表。"
-            "当用户想找某类漫画、说「帮我搜一下 xxx 的本子」「有没有关于 xxx 的」时调用。"
-            "返回的每一行都有 id，后续查详情或下载都要用这个 id。"
-            "拿不准用户想要哪一本时，先搜索、把候选列给用户挑，不要直接下载。"
+            "按关键词搜索 JM 漫画，返回带 id 的列表；查详情用 jm_detail，用户确认后再用 jm_download。"
         ),
         parameters=[
             ToolParameterInfo(
                 name="keyword",
                 param_type=ToolParamType.STRING,
-                description="搜索关键词（作者名、作品名或标签，支持中英文）",
+                description="关键词（作者、作品名或标签）",
                 required=True,
             ),
             ToolParameterInfo(
@@ -281,9 +278,7 @@ class JMComicPlugin(MaiBotPlugin):
     @Tool(
         "jm_detail",
         description=(
-            "查询某个 JM 本子的详情：标题、作者、标签、简介和章节列表（含每话话数）。"
-            "当用户问「这本是什么」「有几话」「第几话叫什么」，"
-            "或下载前需要确认话数时调用。参数填 jm_search 返回的 id。"
+            "查询 JM 本子详情（标题、作者、标签、简介和章节）；传 jm_search 返回的 id 或本子链接。"
         ),
         parameters=[
             ToolParameterInfo(
@@ -320,12 +315,8 @@ class JMComicPlugin(MaiBotPlugin):
     @Tool(
         "jm_download",
         description=(
-            "下载 JM 本子并按章节转成 PDF 发到当前聊天。"
-            "默认整批 PDF 共用一个随机密码，密码单独一个节点，和全部 PDF 放在同一个合并转发里。"
-            "重要：只在用户明确要求下载/发来看时才调用，不要自作主张下载。"
-            "会消耗较长时间和流量，下载期间请不要重复调用。"
-            "chapters 留空表示整本（受插件配置的单次章节上限限制）；"
-            "也可以填 '3'、'1-5'、'1,3,5' 只下指定话。"
+            "下载 JM 本子并转 PDF 发到当前聊天；仅在用户明确要求下载时调用，下载期间勿重复调用。"
+            "chapters 留空整本，或填 '3'、'1-5'、'1,3,5' 只下指定话。"
         ),
         parameters=[
             ToolParameterInfo(
