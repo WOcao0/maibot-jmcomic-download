@@ -1,35 +1,34 @@
-# JM 漫画下载（MaiBot 插件）
+# 多源漫画下载（MaiBot 插件）
 
-把 JM 本子按章节下载、转成 PDF 发到聊天，并把「搜索 / 详情 / 下载」三件事暴露成
-LLM 可调用的工具，麦麦能自己判断该搜什么、该下哪一话。
+把漫画按章节下载、转成 PDF 发到聊天，并把「搜索 / 详情 / 下载」暴露成 LLM 可调用的工具。
+在原有 JM 下载内核上增加漫画源层：
+
+| 源 | 内容 | 默认可用性 |
+| --- | --- | --- |
+| `copymanga`（拷贝漫画） | 中文全年龄漫画 | 默认开启 |
+| `mangadex` | 按 `contentRating` 分级过滤（`safe` / `suggestive` / `erotica` / `pornographic`） | 默认只取 `safe` + `zh,zh-hk,en` |
+| `jm`（禁漫天堂） | R18 源，`jmcomic` 内核 | 默认关闭，需要 R18 总开关放行 |
 
 移植自 AstrBot 插件 [`astrbot_plugin_comic_download`](https://github.com/Aurora-xaa/astrbot_plugin_comic_download)
-（作者 Aurora-xaa），下载与解析内核仍是 [jmcomic](https://github.com/hect0x7/JMComic-Crawler-Python)。
+（作者 Aurora-xaa），JM 内核仍是 [jmcomic](https://github.com/hect0x7/JMComic-Crawler-Python)。
 
-## 相对原版的改动
+## 功能
 
-| 项 | 原版（AstrBot） | 本版（MaiBot） |
-| --- | --- | --- |
-| 触发方式 | 只能敲 `/jm`、`/jmv` | **新增 3 个 LLM 工具**，模型可自主调用 |
-| 搜索 | 无 | `jm_search` + `/jm搜` |
-| 章节选择 | 整本（前 5 话）或单话 | 支持 `3`、`1-5`、`1,3,5` |
-| 文件发送 | AstrBot `File` 消息段 | 走 MaiBot `send.forward` 合并转发；失败时回退 `ctx.files` 逐个上传 |
-| PDF 加密 | 无 | 整批 PDF 共用一个随机字母数字密码；同一转发内单独放一条密码节点 |
-| PDF 合并转发 | 无 | 一次下载的全部 PDF 文件节点 + 密码节点装在**同一条**合并转发中 |
-| 体积优化 | 无 | WebP 先转 JPEG 再合成 PDF，避免 img2pdf 无损转 PNG 导致 PDF 暴涨 |
-| 登录 | 无 | 可选 JM 账号登录，获取需要登录才能访问的本子 |
-| 体积保护 | 无 | 单 PDF 超限跳过，不会撑爆宿主配额 |
-| 临时文件 | 数据目录 + 定时清理 | 运行时目录隔离 + 启动清理残留 |
+- 多源搜索 / 详情 / 按章节下载；工具为 `manga_search`、`manga_detail`、`manga_download`。
+- 章节选择支持 `3`、`1-5`、`1,3,5`，留空为整本（受单次上限限制）。
+- R18 总开关 + 黑/白名单模式 + 用户（QQ）名单 / 群号名单；默认关闭。
+  - 关闭时：JM 源不可用；MangaDex 只返回 `safe`（可配置加上 `suggestive`）。
+  - 搜索、详情、下载三处都做分级拦截，不只是隐藏指令。
+- PDF 加密：同一批下载的 PDF 共用一个随机字母数字密码，密码节点单独放一条，和全部 PDF 一起放进同一个合并转发。
+- 防膨胀：WebP 等非 PDF 原生图片先转 JPEG 再嵌入；默认 JPEG 质量 70。
+- 单 PDF 体积上限保护；临时文件按运行时目录隔离并自动清理。
+- 可选 JM 账号登录；拷贝漫画可选 Token、MangaDex 可配置语言。
 
 ## 安装
 
 **方式一：WebUI 导入 ZIP（推荐）**
 
 插件页 → 从 ZIP 安装 → 选 `maibot-jmcomic-download.zip` → 重启麦麦。
-ZIP 里是唯一一层插件目录，符合宿主 `zip_install` 的要求，可直接导入。
-
-> 注意：如果同一个 `plugin id` 已经装过，导入会被 409 拒绝（提示「已安装，请先卸载」），
-> 要先在插件页卸载再导入。
 
 **方式二：手动放目录**
 
@@ -41,141 +40,134 @@ plugins/
     ├── _manifest.json
     ├── __init__.py
     ├── plugin.py
+    ├── common.py
     ├── jm_client.py
+    ├── manga/
+    │   ├── base.py
+    │   ├── hub.py
+    │   ├── jm.py
+    │   ├── copymanga.py
+    │   └── mangadex.py
     └── requirements.txt
 ```
 
-目录名随意（以 `_manifest.json` 的 `id` 为准），但如果走 ZIP 安装，宿主会把它
-重建成 `com_aurora_jmcomic-download`。
-
-依赖已在 `_manifest.json` 的 `dependencies` 里声明（`jmcomic` / `img2pdf` / `Pillow` / `pikepdf`），
-MaiBot 加载时会自动装；装不上就手动补到 **MaiBot 自己的那个 Python 环境**：
+依赖已在 `_manifest.json` 的 `dependencies` 里声明（`jmcomic`、`img2pdf`、`Pillow`、`pikepdf`、`requests`）。
+装不上就手动补到 MaiBot 的 Python 环境：
 
 ```bash
-pip install jmcomic img2pdf Pillow pikepdf
+pip install jmcomic img2pdf Pillow pikepdf requests
 ```
 
-然后重启 MaiBot，或在 WebUI 里重载插件。
-
-> **必须开启「能力 → 文件功能」**（`bot_config.toml` 里 `capabilities.files = true`）。
-> 不开的话下载会正常完成，但 PDF 发不出去，插件会把文件存到
-> `data/plugins/<插件>/exports/<时间戳>/` 并把路径回给你。
+> **必须开启「能力 → 文件功能」**。不开的话 PDF 发不出去，插件会把文件存到
+> `data/plugins/<插件>/exports/<时间戳>/` 并回路径。
 
 ## 配置
 
-WebUI 插件配置页编辑，或直接改插件目录下的 `config.toml`：
+WebUI 插件配置页编辑，或改插件目录下的 `config.toml`：
 
 ```toml
 [plugin]
 enabled = true
-config_version = "1.0.0"
+config_version = "2.0.0"
 
 [download]
-proxy = ""                 # http://127.0.0.1:7890，留空直连
-max_album_chapters = 5     # 单次最多下载几话
-max_file_mb = 45           # 单个 PDF 体积上限（宿主默认单文件 50 MiB）
-encrypt_pdf = true         # 整批 PDF 共用随机密码；密码和 PDF 放同一个合并转发
-jpeg_quality = 70          # WebP 转 JPEG 质量，越低 PDF 越小；实测 70 已看不出明显差异
-pdf_password_length = 12   # 随机密码长度（仅字母和数字）
-image_threads = 8          # 图片并发
-photo_threads = 4          # 章节并发
-download_timeout_s = 900   # 单次下载总超时
-cleanup_seconds = 1800     # 临时文件保留时间
-detail_chapter_limit = 60  # 详情里最多列几话
-enable_commands = true     # 关掉后只剩 LLM 工具
+proxy = ""                   # http://127.0.0.1:7890
+max_album_chapters = 5       # 单次最多下载几话
+max_file_mb = 45             # 单个 PDF 体积上限（MiB）
+encrypt_pdf = true
+jpeg_quality = 70
+pdf_password_length = 12
+image_threads = 8
+photo_threads = 4
+download_timeout_s = 840
+cleanup_seconds = 1800
+detail_chapter_limit = 60
+enable_commands = true
 
-[login]                    # 可选；用户名和密码都填才会登录
+[sources]
+enabled = "copymanga,mangadex,jm"   # 启用的漫画源，逗号分隔
+
+[r18]
+allow = false                # R18 总开关
+mode = "blacklist"           # blacklist=名单内禁用；whitelist=仅名单内允许
+user_id_list = ""            # QQ 号，逗号/空格/换行分隔
+group_id_list = ""           # 群号
+
+[copymanga]
+api_base = "https://api.copy202601.com"
+image_quality = 1500         # 800 或 1500
+timeout_s = 20
+token = ""                   # 可选 Token
+
+[mangadex]
+api_base = "https://api.mangadex.org"
+languages = "zh,zh-hk,en"
+include_suggestive = false   # R18 关闭时是否包含 suggestive
+timeout_s = 20
+
+[login]                      # 仅 JM 源使用；两项都填才启用
 username = ""
 password = ""
 ```
 
-## PDF 加密与合并转发
+### R18 控制说明
 
-开启 `encrypt_pdf`（默认开启）时，一次下载任务只会生成**一个随机密码**
-（只含字母和数字，默认 12 位），该任务内的所有 PDF 都用它加密。发送时：
-
-- 所有 PDF 放进**同一条合并转发消息**；
-- 第一个节点只有密码，方便单独复制；
-- 后面每个节点各放一个 PDF 文件；
-- 如果整个合并转发发送失败，会退回分开发送：密码单独发一条，PDF 逐个上传。
-
-`jpeg_quality` 是可调项（范围 50–95，默认 70；在 WebUI 的下载设置里可改），
-控制 WebP 等图片转 JPEG 的质量。此前 img2pdf 会把 WebP 无损转成 PNG，
-导致 PDF 异常巨大；现在会先转成 JPEG 再嵌入 PDF。
-
-登录是可选的。在 WebUI 插件配置的“登录设置”里填好 JM 用户名和密码即可；
-只填一个会被判为配置不完整。凭据只保存在本机插件的 `config.toml` 中，
-不会写进日志。如果不需要登录，两项都留空。
+- `r18.allow = false`：JM 源完全不可用；MangaDex 只返回 `safe`（`include_suggestive=true` 时加 `suggestive`）。
+- `r18.allow = true` + `mode = "blacklist"`：默认允许，名单内的用户/群禁止。
+- `r18.allow = true` + `mode = "whitelist"`：默认禁止，仅名单内的用户/群允许。
+- 名单匹配规则：用户 QQ 在 `user_id_list` 中，或群号在 `group_id_list` 中即算「命中名单」。
+- 用户/群信息由 MaiBot 命令/工具上下文传入，不来自模型参数。
 
 ## 给 LLM 的工具
 
 | 工具 | 作用 | 参数 |
 | --- | --- | --- |
-| `jm_search` | 按关键词搜本子，返回带 id 的列表 | `keyword`、`page` |
-| `jm_detail` | 查标题/作者/标签/简介/章节表 | `target`（id 或本子链接） |
-| `jm_download` | 下载并发送合并转发 PDF（默认同批共用随机密码） | `target`、`chapters`（可空） |
+| `manga_search` | 搜索漫画（默认全部已启用全年龄源） | `keyword`、`source`（可空）、`page` |
+| `manga_detail` | 标题/作者/标签/简介/章节表 | `target`、`source`（可空） |
+| `manga_download` | 下载并发送合并转发 PDF | `target`、`chapters`（可空）、`source`（可空） |
 
-工具描述里写了「什么时候该调、什么时候不该调」，比如 `jm_download` 明确要求
-**只在用户说要下载时才调用**，避免模型自作主张下东西。
-
-典型对话：
-
-```
-用户：帮我找找有没有 xxx 的本子
-麦麦：（调用 jm_search）找到这些，id=123456 ... 要哪本？
-
-用户：第二本，看看有几话
-麦麦：（调用 jm_detail）这本共 12 话 ...
-
-用户：把前 3 话发我
-麦麦：（调用 jm_download，chapters="1-3"）已发送 3 个 PDF
-```
+`source` 可填：`copymanga` / `mangadex` / `jm`（别名：`拷贝`、`md`、`禁漫`）。
+省略时：搜索会搜全部已启用源；详情/下载会按目标格式自动识别源。
+`manga_download` 明确要求模型**只在用户明确要求下载时调用**。
 
 ## 指令
 
 | 指令 | 作用 |
 | --- | --- |
-| `/jm <ID或链接>` | 下载整本（受单次章节上限限制） |
-| `/jm <ID或链接> p<话数>` | 下载指定话 |
-| `/jmv <ID或链接>` | 查详情 |
-| `/jm搜 <关键词>` | 搜索 |
+| `/漫画搜 [源] <关键词>` | 搜索（缺省搜索全部已启用源） |
+| `/漫画详 [源] <ID或链接>` | 查详情和章节 |
+| `/漫画 [源] <ID或链接> [章节]` | 下载并转 PDF |
+| `/jm <ID或链接> [p<话数>]` | JM 源下载（需开启 R18） |
+| `/jmv <ID或链接>` | JM 源详情（需开启 R18） |
+| `/jm搜 <关键词>` | JM 源搜索（需开启 R18） |
 
-ID 支持纯数字、`a123`、`p123`、`/album/123`、`?id=123`，也容忍
-「123谁还没看过456」这种夹字输入（会自动拼成 123456）。
+示例：
+```
+/漫画搜 海贼王
+/漫画搜 copymanga 芙莉莲
+/漫画 copymanga:zangsongdefulilianwaizhuan 1-3
+/漫画 mangadex:77bee52c-d2d6-44ad-a33a-1734c1fe696a 75
+/漫画 123456 p1-3
+```
+
+源前缀可写成 `copymanga 目标` 或 `copymanga:目标`；章节可写 `3`、`1-5`、`1,3,5` 或 `p3`。
+目标自动识别规则：MangaDex 的 UUID / mangadex 链接 → `mangadex`；`/album/`、纯数字、
+`a123`、`p123` → `jm`；含 copymanga/mangacopy 的链接或字母数字路径 → `copymanga`。
 
 ## 已知限制
 
-1. **单次下载比较慢**。实测一话 25 页约 110 秒（视图源与网络），
-   所以整本 5 话可能要几分钟到十几分钟。想要更快就调 `image_threads`，
-   或者干脆一次只下一两话。
-2. **下载必须在工具调用内完成**。MaiBot 的文件能力（`ctx.files`）作用域绑定在
-   一次宿主派发的调用上，所以没法「后台下载完再推送」。宿主默认 60 秒就掐断工具调用，
-   本插件已显式声明 `timeout_ms`（下载 15 分钟、搜索/详情 3 分钟）来避开这个默认值，
-   插件自身的 `download_timeout_s` 默认 840 秒，会抢在 RPC 超时前收手并说明情况。
-3. **合并转发依赖平台**。QQ 走 OneBot 适配器的 `send.forward`，且要能读本地文件；
-   合并转发发不出去时会退回逐个文件上传。全部失败时插件会把 PDF
-   挪到 `data/plugins/<插件>/exports/<时间戳>/` 并回一条本地路径。
-4. 单话 PDF 可能超过宿主 50 MiB 上限，`max_file_mb` 就是为此存在的——
-   超限的章节会被跳过而不是发送失败卡住整个任务。
-5. 只下载你有权访问的内容，并遵守所在地法律法规与平台规则。
-
-## 排错
-
-- **提示缺少 jmcomic**：MaiBot 用的是自己 `.onekey/environments/<hash>/python.exe`，
-  在别的 Python 里装没用，要装到那个环境里。
-- **搜索/详情超时**：JM 的 API 域名会变，jmcomic 启动时会自动拉最新域名；
-  国内网络建议配 `proxy`。
-- **PDF 发不出去**：先确认「能力 → 文件功能」开着，再看 manifest 里
-  `files.upload` / `files.send` 是否被宿主接受（插件详情页会显示能力校验结果）。
+1. **拷贝漫画 API 为逆向接口**，可能换域名、改签名或触发风控（210）；失败时错误信息会提示，稍后重试或修改 `copymanga.api_base`。
+2. **MangaDex 中文翻译有限**，可在 `mangadex.languages` 中增减语言（默认 `zh,zh-hk,en`）。
+3. **单次下载耗时**：下载必须在工具调用内完成；工具超时 15 分钟，插件自身 `download_timeout_s` 默认 840 秒。
+4. **合并转发依赖平台**；发送失败会退回逐个文件上传，全部失败会保留到本地 exports 目录并回路径。
+5. 遵守所在地法律法规与平台规则，只下载你有权访问的内容。
 
 ## 致谢与许可
 
 - 原始 AstrBot 插件：[Aurora-xaa/astrbot_plugin_comic_download](https://github.com/Aurora-xaa/astrbot_plugin_comic_download)
 - 本移植版源码与发布：[WOcao0/maibot-jmcomic-download](https://github.com/WOcao0/maibot-jmcomic-download)
-- 下载内核：[hect0x7/JMComic-Crawler-Python](https://github.com/hect0x7/JMComic-Crawler-Python)（MIT）
+- JM 下载内核：[hect0x7/JMComic-Crawler-Python](https://github.com/hect0x7/JMComic-Crawler-Python)（MIT）
 - 图片转 PDF：[josch/img2pdf](https://github.com/josch/img2pdf)（LGPL）
+- 拷贝漫画接口与签名规则参考：[bandcomic/RESTful-copymanga-api](https://github.com/bandcomic/RESTful-copymanga-api)、[misaka10843/copymanga-downloader](https://github.com/misaka10843/copymanga-downloader)
 
-**许可证：AGPL-3.0**。上游 `astrbot_plugin_comic_download` 采用 AGPL-3.0，
-本移植版是其衍生作品，沿用同一许可证（见 `LICENSE`）。本仓库即本移植版的对应源码，
-Release 包内也包含完整源码与 LICENSE；分发或部署为网络服务时，请同样遵守
-AGPL-3.0 的源码开放要求。
+**许可证：AGPL-3.0**。上游 `astrbot_plugin_comic_download` 采用 AGPL-3.0，本移植版是其衍生作品，沿用同一许可证（见 `LICENSE`）。

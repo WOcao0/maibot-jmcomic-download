@@ -29,6 +29,10 @@ sys.modules[PKG_NAME] = _pkg
 _spec.loader.exec_module(_pkg)
 
 from _jmcomic_under_test import create_plugin  # noqa: E402
+from _jmcomic_under_test.plugin import (  # noqa: E402
+    is_r18_allowed,
+    split_id_set,
+)
 from _jmcomic_under_test.jm_client import (  # noqa: E402
     JMComicService,
     build_pdf_from_images,
@@ -39,6 +43,15 @@ from _jmcomic_under_test.jm_client import (  # noqa: E402
     parse_chapter_spec,
     parse_target,
     sanitize_filename,
+)
+from _jmcomic_under_test.common import MangaError  # noqa: E402
+from _jmcomic_under_test.manga import (  # noqa: E402
+    Chapter,
+    CopyMangaSource,
+    MangaDexSource,
+    detect_source_id,
+    resolve_source_id,
+    select_chapters,
 )
 
 failures = []
@@ -64,8 +77,14 @@ check(
 check("PDF 默认加密", plugin.config_model().download.encrypt_pdf, True)
 check("JPEG 质量默认 70", plugin.config_model().download.jpeg_quality, 70)
 check("登录用户名为空", plugin.config_model().login.username, "")
+check("默认启用三源", plugin.config_model().sources.enabled, "copymanga,mangadex,jm")
+check("R18 默认关闭", plugin.config_model().r18.allow, False)
+check("默认 R18 模式", plugin.config_model().r18.mode, "blacklist")
+check("MangaDex 默认语言", plugin.config_model().mangadex.languages, "zh,zh-hk,en")
+check("MangaDex 默认不含 suggestive", plugin.config_model().mangadex.include_suggestive, False)
 manifest = json.loads((PKG_DIR / "_manifest.json").read_text(encoding="utf-8"))
 check("manifest 声明 send.forward", "send.forward" in manifest.get("capabilities", []), True)
+check("manifest 依赖 requests", any(d.get("name") == "requests" for d in manifest.get("dependencies", [])), True)
 
 print("\n== 2. 组件注册 ==")
 components = []
@@ -78,8 +97,12 @@ for kind, name, attr_name in components:
 tool_names = {n for k, n, _ in components if "Tool" in k}
 command_names = {n for k, n, _ in components if "Command" in k}
 check("Tool 数量", len(tool_names), 3)
-check("Command 数量", len(command_names), 3)
-check("Tool 名称", sorted(tool_names), ["jm_detail", "jm_download", "jm_search"])
+check("Command 数量", len(command_names), 6)
+check("Tool 名称", sorted(tool_names), ["manga_detail", "manga_download", "manga_search"])
+check("Command 名称", sorted(command_names), [
+    "jm_command_detail", "jm_command_download", "jm_command_search",
+    "manga_command_detail", "manga_command_download", "manga_command_search",
+])
 check("Tool/Command 不重名", bool(tool_names & command_names), False)
 
 print("\n== 3. 目标解析 ==")
@@ -215,6 +238,104 @@ try:
 except Exception as exc:
     failures.append(f"多话共用密码测试失败: {exc}")
     print(f"  FAIL 多话共用密码测试: {type(exc).__name__}: {exc}")
+
+print("\n== 7b. R18 策略与源路由 ==")
+check("R18 总开关关闭", is_r18_allowed(allow=False, mode="blacklist", user_ids={"1"}, group_ids={"9"}, user_id="1", group_id="9"), False)
+check("R18 黑名单放行未命中用户", is_r18_allowed(allow=True, mode="blacklist", user_ids={"1"}, group_ids=set(), user_id="2", group_id=""), True)
+check("R18 黑名单拦截命中用户", is_r18_allowed(allow=True, mode="blacklist", user_ids={"1"}, group_ids=set(), user_id="1", group_id=""), False)
+check("R18 黑名单拦截命中群", is_r18_allowed(allow=True, mode="blacklist", user_ids=set(), group_ids={"9"}, user_id="2", group_id="9"), False)
+check("R18 白名单默认拒绝", is_r18_allowed(allow=True, mode="whitelist", user_ids={"1"}, group_ids=set(), user_id="2", group_id=""), False)
+check("R18 白名单命中用户", is_r18_allowed(allow=True, mode="whitelist", user_ids={"1"}, group_ids=set(), user_id="1", group_id=""), True)
+check("R18 白名单命中群", is_r18_allowed(allow=True, mode="whitelist", user_ids=set(), group_ids={"9"}, user_id="2", group_id="9"), True)
+check("名单拆分", split_id_set("1, 2，3\n4"), {"1", "2", "3", "4"})
+check("别名拷贝", resolve_source_id("拷贝"), "copymanga")
+check("别名 md", resolve_source_id("md"), "mangadex")
+check("别名禁漫", resolve_source_id("禁漫"), "jm")
+check("自动识别 mangadex", detect_source_id("https://mangadex.org/title/77bee52c-d2d6-44ad-a33a-1734c1fe696a"), "mangadex")
+check("自动识别 mangadex uuid", detect_source_id("77bee52c-d2d6-44ad-a33a-1734c1fe696a"), "mangadex")
+check("自动识别 jm 数字", detect_source_id("123456"), "jm")
+check("自动识别 jm 链接", detect_source_id("https://example.org/album/123456"), "jm")
+check("自动识别 copymanga", detect_source_id("zangsongdefulilianwaizhuan"), "copymanga")
+check("自动识别 copymanga 链接", detect_source_id("https://www.mangacopy.com/comic/haizeiwang"), "copymanga")
+
+print("\n== 7c. 通用章节选择 ==")
+chapters = [
+    Chapter(id="c1", index=1, title="第一话"),
+    Chapter(id="c2", index=2, title="第二话"),
+    Chapter(id="c3", index=3, title="第三话"),
+]
+selected, notice = select_chapters(chapters, "2-3", max_chapters=5)
+check("选择 2-3", [c.id for c in selected], ["c2", "c3"])
+check("选择 2-3 无截断提示", notice, "")
+selected, notice = select_chapters(chapters, "", max_chapters=2)
+check("全选受上限截断", [c.id for c in selected], ["c1", "c2"])
+check("截断提示存在", "单次最多 2 话" in notice, True)
+try:
+    select_chapters(chapters, "9", max_chapters=5)
+    failures.append("缺失章节未报错")
+    print("  FAIL 缺失章节未报错")
+except MangaError as exc:
+    print(f"  ok   缺失章节被拒: {exc}")
+
+print("\n== 7d. 各源解析与 R18 过滤（mock）==")
+try:
+    md = MangaDexSource(include_suggestive=False)
+    captured = {}
+
+    def fake_md_get(path, params):
+        captured[path] = params
+        return {
+            "data": [
+                {"id": "safe-id", "attributes": {"title": {"en": "Safe Title"}, "contentRating": "safe", "tags": []}, "relationships": []},
+                {"id": "suggestive-id", "attributes": {"title": {"en": "Suggestive Title"}, "contentRating": "suggestive", "tags": []}, "relationships": []},
+                {"id": "erotica-id", "attributes": {"title": {"en": "Erotica Title"}, "contentRating": "erotica", "tags": []}, "relationships": []},
+            ]
+        }
+
+    md._get_json = fake_md_get  # type: ignore[method-assign]
+    results = md.search("x", 1, 10, allow_r18=False)
+    check("MangaDex 关闭 R18 只留 safe", [r.id for r in results], ["safe-id"])
+    ratings_param = [value for key, value in captured["/manga"] if key == "contentRating[]"]
+    check("MangaDex 请求只带 safe", ratings_param, ["safe"])
+    results = md.search("x", 1, 10, allow_r18=True)
+    check("MangaDex 开启 R18 含 erotica", [r.id for r in results], ["safe-id", "suggestive-id", "erotica-id"])
+
+    md2 = MangaDexSource(include_suggestive=False)
+    r18_uuid = "11111111-2222-3333-4444-555555555555"
+    md2._get_json = lambda path, params: (  # type: ignore[method-assign]
+        {"data": {"id": r18_uuid, "attributes": {"title": {"en": "R18"}, "contentRating": "pornographic", "tags": []}, "relationships": []}}
+        if path == f"/manga/{r18_uuid}"
+        else {"data": []}
+    )
+    try:
+        md2.detail(r18_uuid, allow_r18=False)
+        failures.append("MangaDex R18 详情未被拦截")
+        print("  FAIL MangaDex R18 详情未被拦截")
+    except MangaError as exc:
+        check("MangaDex R18 详情拦截原因", "pornographic" in str(exc), True)
+        print(f"  ok   MangaDex R18 详情被拦截: {exc}")
+    detail = md2.detail(r18_uuid, allow_r18=True)
+    check("MangaDex 开启 R18 可取详情", detail.rating, "pornographic")
+
+    cm = CopyMangaSource()
+    cm._get_json = lambda path, params: {  # type: ignore[method-assign]
+        "list": [
+            {"name": "海贼王", "path_word": "haizeiwang", "author": [{"name": "尾田荣一郎"}]},
+            {"name": "", "path_word": "bad"},
+        ],
+        "total": 1,
+    }
+    cm_items = cm.search("海贼王", 1, 10)
+    check("拷贝漫画搜索条数", len(cm_items), 1)
+    check("拷贝漫画来源", cm_items[0].source, "copymanga")
+    check("拷贝漫画 id", cm_items[0].id, "haizeiwang")
+    check("拷贝漫画作者", cm_items[0].author, "尾田荣一郎")
+    headers = cm._headers()
+    check("拷贝漫画签名头", len(headers.get("x-auth-signature", "")), 64)
+    check("拷贝漫画 device 轮换字段", bool(headers.get("device") and headers.get("pseudoid")), True)
+except Exception as exc:
+    failures.append(f"源解析测试失败: {exc}")
+    print(f"  FAIL 源解析测试: {type(exc).__name__}: {exc}")
 
 print("\n== 8. 真实接口（搜索 + 详情）==")
 test_album = os.environ.get("JM_TEST_ALBUM", "").strip()

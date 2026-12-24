@@ -1,9 +1,9 @@
 {
   "manifest_version": 2,
   "id": "com.aurora.jmcomic-download",
-  "version": "1.1.0",
-  "name": "JM 漫画下载",
-  "description": "把 JM 本子按章节下载并转成 PDF 发送，支持搜索与详情查询、WebP 转 JPEG 防止 PDF 膨胀、整批 PDF 共用随机密码并与独立密码节点一起放入同一个合并转发、可选 JM 账号登录。为 MaiBot（麦麦）提供 3 个可被 LLM 自动调用的工具（jm_search / jm_detail / jm_download），并保留 /jm、/jmv、/jm搜 指令。移植自 AstrBot 插件 astrbot_plugin_comic_download（Aurora-xaa）。",
+  "version": "2.0.0",
+  "name": "多源漫画下载",
+  "description": "把多源漫画按章节下载并转成 PDF 发送：支持拷贝漫画（中文全年龄）、MangaDex（按 contentRating 分级过滤）与 JM（禁漫天堂，R18 源）。支持搜索、详情、章节选择、WebP 转 JPEG 防 PDF 膨胀、整批 PDF 共用随机密码并与独立密码节点一起放入同一个合并转发、可选 JM 账号登录。R18 默认关闭，需总开关 + 用户/群黑白名单放行；关闭时 JM 源完全不可用，MangaDex 仅返回 safe（可选 suggestive）分级。为 MaiBot（麦麦）提供 3 个可被 LLM 自动调用的工具（manga_search / manga_detail / manga_download），并保留 /jm、/jmv、/jm搜 与新增 /漫画 系列指令。移植自 AstrBot 插件 astrbot_plugin_comic_download（Aurora-xaa）。",
   "author": {
     "name": "Aurora-xaa",
     "url": "https://github.com/Aurora-xaa/astrbot_plugin_comic_download"
@@ -24,10 +24,31 @@
     "max_version": "2.99.99"
   },
   "dependencies": [
-    { "type": "python_package", "name": "jmcomic", "version_spec": ">=2.7.9" },
-    { "type": "python_package", "name": "img2pdf", "version_spec": ">=0.6.0" },
-    { "type": "python_package", "name": "Pillow", "version_spec": ">=9.0.0" },
-    { "type": "python_package", "name": "pikepdf", "version_spec": ">=8.0.0" }
+    {
+      "type": "python_package",
+      "name": "jmcomic",
+      "version_spec": ">=2.7.9"
+    },
+    {
+      "type": "python_package",
+      "name": "img2pdf",
+      "version_spec": ">=0.6.0"
+    },
+    {
+      "type": "python_package",
+      "name": "Pillow",
+      "version_spec": ">=9.0.0"
+    },
+    {
+      "type": "python_package",
+      "name": "pikepdf",
+      "version_spec": ">=8.0.0"
+    },
+    {
+      "type": "python_package",
+      "name": "requests",
+      "version_spec": ">=2.31.0"
+    }
   ],
   "plugin_type": "tool",
   "capabilities": [
